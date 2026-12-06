@@ -65,3 +65,15 @@ describe("trusted reviewer tool bindings", () => {
   });
 
 });
+
+it("disables reviewer-only automatic context without changing ordinary source environment or tools", async () => {
+  const { tools, open } = await registry();
+  const source = { ...request("source"), env: { USER_ENV: "keep" } };
+  const before = structuredClone(source);
+  tools.bind({ agentId: "review", provider: "custom/model", cwd: "/scratch", sourceAgentId: "source", turnId: "turn", reviewId: "claim:1", authorized: async () => true, submit: async () => ({ text: "accepted" }) });
+  expect(await open(source)).toBeUndefined(); expect(source).toEqual(before);
+  const opened = await open({ ...request(), env: { USER_ENV: "keep" } }) as PluginSessionOpenRequest;
+  expect(opened.env).toEqual({ USER_ENV: "keep", CLAUDE_CODE_DISABLE_ATTACHMENTS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" });
+  expect(opened.tools.map(tool => tool.name)).toEqual(["submit_review"]);
+  await tools.close();
+});

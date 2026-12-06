@@ -1,11 +1,11 @@
 # Curator screenshots
 
-## Public native listing media
+## Historical native listing media
 
 - [Routing settings](../../assets/native-routing-settings.png): Review provider and optional Review model, 1060 × 212.
 - [Expanded provider menu](../../assets/native-routing-providers.png): None plus the enabled, ready host providers, 1060 × 330.
 
-Captured from the existing Linux Paseo `0.17.0-beta.1` desktop window on 2026-11-20, running Curator from PR #7 at `927ce3d2ec4f7b6dbcbaca92e58c5fceb07efe89`. The listing-only follow-up does not change the settings component. These are X11 captures, not browser harnesses or generated scenes. Only cropping and a clearly marked opaque redaction of local installation details were applied. The saved Claude/Haiku selection was left unchanged; it is not a required provider or the default. The images contain no project prompts, transcripts, credentials or private workspace names. Raw windows and timeline data remain outside the repository and are not publication assets.
+Captured from the existing Linux Paseo `0.17.0-beta.1` desktop window on 2026-11-20, running Curator from PR #7 at `927ce3d2ec4f7b6dbcbaca92e58c5fceb07efe89`. These captures predate the submission-only reviewer policy. The current helper copy and Claude-only verified provider choices differ; do not use these images as current UI evidence. No live plugin was installed or reloaded for this branch. These are X11 captures, not browser harnesses or generated scenes. Only cropping and a clearly marked opaque redaction of local installation details were applied. The saved Claude/Haiku selection was left unchanged; it is not a required provider or the default. The images contain no project prompts, transcripts, credentials or private workspace names. Raw windows and timeline data remain outside the repository and are not publication assets.
 
 ### Missing activity screenshot
 

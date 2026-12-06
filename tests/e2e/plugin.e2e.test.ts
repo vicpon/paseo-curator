@@ -121,7 +121,7 @@ describe("curator plugin end to end", () => {
     const host = reviewHost();
     const adapter = new PaseoAdapter({
       providers: {
-        waitForReady: async () => routingSnapshot([{ provider: "codex", status: "ready", enabled: true }]),
+        waitForReady: async () => routingSnapshot([{ provider: "claude", status: "ready", enabled: true }]),
         listModels: async (provider: string) => routingModels(provider, []),
         listControls: routingControls,
       },
@@ -138,16 +138,16 @@ describe("curator plugin end to end", () => {
             }
           }
           await host.open(options);
-          return { id: options.agentId, capabilities: { supportsMcpServers: true, supportsToolInvocations: true },
+          return { id: options.agentId, options: options.config.options, capabilities: { supportsMcpServers: true, supportsToolInvocations: true }, commands: async () => ({ commands: [], error: null }),
             waitForFinish: async () => { throw new Error("unused"); },
-            run: async () => { await host.call(options, JSON.parse(results.get(options.agentId)!)); return { status: "idle", final: null, error: null, lastMessage: "ignored" }; } };
+            run: async (prompt: string) => { await host.call(options, JSON.parse(results.get(options.agentId)!)); return { status: "idle", final: null, error: null, lastMessage: "ignored" }; } };
         },
       },
     }, undefined, host.reviews);
     const orchestrator = new CuratorOrchestrator({
       store, skillManager: new SkillManager(root), listSkills: async () => [], schedule: () => {},
       adapter: {
-        readWholeTurn: async () => ({ sourceAgentId: "agent", turnId: "turn", provider: "codex/model", model: null,
+        readWholeTurn: async () => ({ sourceAgentId: "agent", turnId: "turn", provider: "claude/model", model: null,
           cwd: root, entries: [], toolIterations: 10, usedSkillNames: [] }),
         runCurator: adapter.runCurator.bind(adapter),
       },
@@ -180,12 +180,12 @@ describe("curator plugin end to end", () => {
     const page = {
       agentId: "source-1",
       agent: {
-        id: "source-1", provider: "codex/example-model", cwd: root, status: "idle",
+        id: "source-1", provider: "claude/example-model", cwd: root, status: "idle",
         createdAt: "2040-01-01T00:00:00.000Z", updatedAt: "2040-01-01T00:00:01.000Z",
         metadata: {},
       },
       entries: [{
-        provider: "codex/example-model", turnId: "turn-1",
+        provider: "claude/example-model", turnId: "turn-1",
         item: {
           type: "tool_call", callId: "call-1", name: "run_tests", status: "completed", error: null,
           detail: { type: "shell", command: "npm test", cwd: root, output: "PASS" },
@@ -202,7 +202,7 @@ describe("curator plugin end to end", () => {
     const host = reviewHost();
     const paseo = {
       providers: {
-        waitForReady: async () => routingSnapshot([{ provider: "codex", status: "ready", enabled: true }]),
+        waitForReady: async () => routingSnapshot([{ provider: "claude", status: "ready", enabled: true }]),
         listModels: async (provider: string) => routingModels(provider, []),
         listControls: routingControls,
       },
@@ -211,9 +211,9 @@ describe("curator plugin end to end", () => {
         ref: () => ({ timeline: { refetch: async () => page, append: async () => ({}) } }),
         create: async (options: CreateAgentOptions) => {
           await host.open(options);
-          return { id: options.agentId, capabilities: { supportsMcpServers: true, supportsToolInvocations: true },
+          return { id: options.agentId, options: options.config.options, capabilities: { supportsMcpServers: true, supportsToolInvocations: true }, commands: async () => ({ commands: [], error: null }),
             waitForFinish: async () => { throw new Error("unused"); },
-            run: async () => { await host.call(options, JSON.parse(finalText)); return { status: "idle", final: null, error: null, lastMessage: "ignored" }; } };
+            run: async (prompt: string) => { await host.call(options, JSON.parse(finalText)); return { status: "idle", final: null, error: null, lastMessage: "ignored" }; } };
         },
       },
     };
@@ -232,7 +232,7 @@ describe("curator plugin end to end", () => {
 
     await runtime.start();
     await runtime.handleCompletedTurn(
-      { id: "source-1", provider: "codex/example-model", cwd: root },
+      { id: "source-1", provider: "claude/example-model", cwd: root },
       "turn-1",
     );
     const skillPath = join(skillRoot, "learned-workflow", "SKILL.md");

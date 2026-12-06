@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   CuratorRunError,
+  CuratorSkipped,
   TurnReadError,
   type SourceAgent,
   type WholeTurnRead,
@@ -31,7 +32,7 @@ interface QueueStoreLike {
     activity: "create" | "patch" | "view" | "use",
   ): void;
   recordAuditIfClaimCurrent(id: string, claimAttempt: number, input: AuditInput): boolean;
-  completeWithAudit(id: string, outcome: "applied" | "nothing_to_save", claimAttempt: number, input: AuditInput): boolean;
+  completeWithAudit(id: string, outcome: "applied" | "nothing_to_save" | "skipped", claimAttempt: number, input: AuditInput): boolean;
   fail(id: string, safeError: string, claimAttempt: number): boolean;
   /**
    * Terminalize a failed review attempt: re-queues (`pending`) while the row's
@@ -478,6 +479,15 @@ export class CuratorOrchestrator {
       // failure. Reconcile it now, even on the last retry, before failing.
       if (this.store.isClaimCurrent(row.id, row.attempts)) {
         try { if (await this.reconcileRow(row)) return "failed"; } catch { /* receipt remains for recovery */ }
+      }
+      if (err instanceof CuratorSkipped) {
+        const skipped = this.store.completeWithAudit(row.id, "skipped", row.attempts, {
+          queueId: row.id, sourceAgentId: row.sourceAgentId, turnId: row.turnId,
+          outcome: "skipped", summary: err.reason,
+          operationCount: 0, operationsHash: hashOperations([]), skillNames: [],
+        });
+        if (skipped) console.info(`[curator] Review skipped: ${err.reason}`);
+        return "unchanged";
       }
       // A successful earlier completion read proves this identity once existed.
       // Exhausted history now cannot be recovered by rerunning the same lookup.

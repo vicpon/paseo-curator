@@ -47,7 +47,7 @@ interface FakeAgentSnapshot {
 
 interface FakeCreateOptions {
   agentId: string;
-  config: { provider: string; modeId?: string; options?: Record<string, unknown>; toolPolicy?: { preapproved: [] } };
+  config: import("@getpaseo/client").PaseoAgentCreateOptions["config"];
   cwd: string;
   parent: string;
   prompt?: string;
@@ -774,13 +774,14 @@ function runFixture(settings?: import("../server/paseo-adapter").RoutingSettings
   const prompts: string[] = [];
   const families = ["claude", "codex", "opencode", "omp", "hermes", "glm-acp-agent", "arbitrary-provider", "local.llm", "Acme"];
   const state = {
-    enabled: [...families], failCreate: new Set<string>(), capabilities: true, attach: true, wrongIdentity: false,
+    nativeStartupCalls: 0, preflightError: false, preflightHook: async () => {}, optionsPreserved: true, archived: 0, enabled: [...families], failCreate: new Set<string>(), capabilities: true, attach: true, wrongIdentity: false,
     status: "idle" as "idle" | "error" | "permission" | "timeout", lastMessage: null as string | null,
     hook: async () => {}, onCreate: async () => {},
   };
   const paseo = {
     providers: {
       waitForReady: async () => { await state.hook(); return routingSnapshot(state.enabled.map(provider => ({ provider, enabled: true, status: "ready" as const }))); },
+      listControls: routingControls,
       listModels: async (provider: string) => routingModels(provider, [{ id: "vendor/default", label: "Default", isDefault: true }, { id: "chosen", label: "Chosen" }]),
     },
     agents: {
@@ -790,28 +791,29 @@ function runFixture(settings?: import("../server/paseo-adapter").RoutingSettings
         if (state.failCreate.has(options.config.provider.split("/")[0])) throw new Error("private-create-failure");
         if (state.attach) await host.open(options);
         await state.onCreate();
-        return { id: state.wrongIdentity ? "untrusted-returned-agent" : options.agentId, capabilities: { supportsMcpServers: state.capabilities, supportsToolInvocations: state.capabilities },
+        return { id: state.wrongIdentity ? "untrusted-returned-agent" : options.agentId, options: state.optionsPreserved ? options.config.options : {}, capabilities: { supportsMcpServers: state.capabilities, supportsToolInvocations: state.capabilities },
           waitForFinish: async () => { throw new Error("must not start source prompt before discovery"); },
+          commands: async () => { state.nativeStartupCalls++; await state.preflightHook(); if (state.preflightError) return { commands: [], error: "native ABI unavailable" }; return { commands: [], error: null }; },
           run: async (prompt: string) => { prompts.push(prompt); return { status: state.status, final: null, error: "private-provider-error", lastMessage: state.lastMessage }; },
-          archive: async () => {},
+          archive: async () => { state.archived++; },
         };
       },
     },
   };
   const adapter = new PaseoAdapter(paseo, settings, host.reviews);
-  const run = (source = { id: "source", provider: "codex/model", cwd: "/repo" }, turn = "turn", attempt = "queue:1") =>
+  const run = (source = { id: "source", provider: "claude/model", cwd: "/repo" }, turn = "turn", attempt = "queue:1") =>
     adapter.runCurator(source, turn, "private-prompt", attempt, [{ skillName: "snapshot", path: "SKILL.md", content: "snapshot body" }], noSubmission);
   return { run, adapter, paseo, state, creates, prompts };
 }
 
 describe("structured runCurator", () => {
-  it.each(["claude", "codex", "opencode", "omp", "hermes", "glm-acp-agent", "arbitrary-provider", "local.llm", "Acme"])("preserves exact %s source model and normal permissions", async family => {
+  it.each(["claude"])("preserves exact %s source model with a native submission-only policy", async family => {
     const f = runFixture();
     const result = await f.run({ id: "source", provider: `${family}/vendor/model`, cwd: "/repo" });
     expect(f.creates).toHaveLength(1);
     expect(f.creates[0]).toMatchObject({ config: { provider: `${family}/vendor/model` }, parent: "source", cwd: "/repo", background: true,
       labels: { "paseo.sourceAgent": "source", "paseo.turnId": "turn" }, metadata: { "paseo.curator": true } });
-    expect(f.creates[0].config).toEqual({ provider: `${family}/vendor/model` });
+    expect(f.creates[0].config.options).toMatchObject({ allowedTools: ["mcp__paseo__submit_review"] });
     expect(f.creates[0].prompt).toBeUndefined();
     expect(f.prompts[0]).toContain("private-prompt");
     expect(f.prompts[0]).toContain("snapshot body");
@@ -820,11 +822,11 @@ describe("structured runCurator", () => {
 
   it("composes bare provider plus model and keeps attempt/model-bound identities", async () => {
     const f = runFixture();
-    await f.adapter.runCurator({ id: "source", provider: "codex", model: "model", cwd: "/repo" }, "turn", "prompt", "queue:1", [], noSubmission);
+    await f.adapter.runCurator({ id: "source", provider: "claude", model: "model", cwd: "/repo" }, "turn", "prompt", "queue:1", [], noSubmission);
     await f.run();
     await f.run(undefined, "turn", "queue:2");
-    await f.run({ id: "source", provider: "codex/other", cwd: "/repo" });
-    expect(f.creates[0].config.provider).toBe("codex/model");
+    await f.run({ id: "source", provider: "claude/other", cwd: "/repo" });
+    expect(f.creates[0].config.provider).toBe("claude/model");
     expect(f.creates[0].agentId).toBe(f.creates[1].agentId);
     expect(new Set(f.creates.map(o => o.agentId)).size).toBe(3);
     expect(f.creates[0].agentId).toMatch(/^[0-9a-f-]{36}$/);
@@ -843,28 +845,27 @@ describe("structured runCurator", () => {
 
   it.each(["capabilities", "attach"] as const)("fails clearly before source transmission if %s is unavailable", async field => {
     const f = runFixture(); f.state[field] = false;
-    await expect(f.run()).rejects.toThrow("structured-tool-injection-unavailable");
+    await expect(f.run()).rejects.toThrow("submission-only-policy-unavailable");
     expect(f.prompts).toHaveLength(0);
   });
 
   it("fails explicitly when the plugin has no injection registration", async () => {
     const f = runFixture();
-    await expect(new PaseoAdapter(f.paseo).runCurator({ id: "source", provider: "codex/model", cwd: "/repo" }, "turn", "prompt", "queue:1", [], noSubmission))
+    await expect(new PaseoAdapter(f.paseo).runCurator({ id: "source", provider: "claude/model", cwd: "/repo" }, "turn", "prompt", "queue:1", [], noSubmission))
       .rejects.toThrow("structured-tool-injection-unavailable");
     expect(f.creates).toHaveLength(0);
   });
 
-  it("uses only explicit alternative consent after source creation fails", async () => {
+  it("uses only an explicitly selected supported alternative for an unsupported source", async () => {
     let values: { fallbackProvider?: string; fallbackModel?: string } = { fallbackProvider: "claude", fallbackModel: "chosen" };
     const f = runFixture({ read: async () => ({ status: "ready", values }) });
-    f.state.failCreate.add("codex");
-    await f.run();
-    expect(f.creates.map(o => o.config.provider)).toEqual(["codex/model", "claude/chosen"]);
+    await f.run({ id: "source", provider: "codex/model", cwd: "/repo" });
+    expect(f.creates.map(o => o.config.provider)).toEqual(["claude/chosen"]);
     values = {};
-    await expect(f.run(undefined, "next")).rejects.toThrow("create-failed");
+    await expect(f.run({ id: "source", provider: "codex/model", cwd: "/repo" }, "next")).rejects.toThrow("submission-only-policy-unavailable");
     values = { fallbackProvider: "omp" };
-    await f.run(undefined, "restored");
-    expect(f.creates.at(-1)?.config).toEqual({ provider: "omp/vendor/default" });
+    await expect(f.run({ id: "source", provider: "codex/model", cwd: "/repo" }, "unsupported")).rejects.toThrow("submission-only-policy-unavailable");
+    expect(f.creates).toHaveLength(1);
   });
 
   it("does not retry provider execution through an alternative after source launch succeeds", async () => {
@@ -903,8 +904,45 @@ describe("structured runCurator", () => {
   it("never transmits when source is disabled during the final readiness check", async () => {
     const f = runFixture({ read: async () => ({ status: "ready", values: { fallbackProvider: "claude" } }) });
     let calls = 0;
-    f.state.hook = async () => { if (++calls >= 2) f.state.enabled = ["claude"]; };
+    f.state.hook = async () => { if (++calls >= 2) f.state.enabled = ["codex"]; };
     await expect(f.run()).rejects.toThrow("provider-unavailable");
     expect(f.creates).toHaveLength(0);
   });
+});
+
+it("skips before send if the host stops preserving native policy while creation is in flight", async () => {
+  const f = runFixture();
+  f.state.onCreate = async () => { f.paseo.providers.listControls = async () => ({ error: null, options: {} } as never); };
+  await expect(f.run()).rejects.toThrow("submission-only-policy-unavailable");
+  expect(f.creates).toHaveLength(1); expect(f.prompts).toHaveLength(0);
+});
+
+it("skips incompatible lazy native startup without sending source data and archives the reviewer", async () => {
+  const f = runFixture(); f.state.preflightError = true;
+  await expect(f.run()).rejects.toThrow("native-startup-unavailable");
+  expect(f.creates).toHaveLength(1); expect(f.prompts).toHaveLength(0); expect(f.state.archived).toBe(1);
+});
+it("skips when the actual opened-session options dropped the native allowlist", async () => {
+  const f = runFixture(); f.state.optionsPreserved = false;
+  await expect(f.run()).rejects.toThrow("submission-only-policy-unavailable");
+  expect(f.prompts).toHaveLength(0); expect(f.state.archived).toBe(1);
+});
+it("treats discovery outages as retryable operational errors instead of unsupported policy", async () => {
+  const f = runFixture(); f.state.hook = async () => { throw new Error("private discovery outage"); };
+  await expect(f.run()).rejects.toThrow("provider-discovery-unavailable");
+  expect(f.creates).toHaveLength(0); expect(f.prompts).toHaveLength(0);
+});
+
+it("does not send after alternative consent is revoked during the native startup preflight", async () => {
+  let values: { fallbackProvider?: string } = { fallbackProvider: "claude" };
+  const f = runFixture({ read: async () => ({ status: "ready", values }) });
+  f.state.preflightHook = async () => { values = {}; };
+  await expect(f.run({ id: "source", provider: "codex/model", cwd: "/repo" })).rejects.toThrow("fallback-unavailable");
+  expect(f.prompts).toHaveLength(0); expect(f.state.archived).toBe(1);
+});
+
+it("performs no-source native initialization without a model inference turn", async () => {
+  const f = runFixture(); await f.run();
+  expect(f.state.nativeStartupCalls).toBe(1);
+  expect(f.prompts).toHaveLength(1);
 });

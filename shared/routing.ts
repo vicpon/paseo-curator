@@ -1,12 +1,14 @@
+import { resolveSubmissionConfig } from "./submission-policy";
 import type { PaseoProviderActions } from "@getpaseo/client";
 
 /** Eligibility comes from the host's enabled/ready catalog, not provider families. */
 export type RoutingProviders = Pick<PaseoProviderActions, "waitForReady" | "listModels">
   & Partial<Pick<PaseoProviderActions, "listControls">>;
 
-/** Omitted options and mode leave normal configuration resolution to the provider. */
+/** Provider-native reviewer controls are supplied only by the verified policy resolver. */
 export interface ReviewConfig {
   provider: string;
+  options?: Record<string, unknown>;
 }
 
 export interface RoutingProvider {
@@ -23,12 +25,16 @@ export async function discoverRoutingProviders(api: RoutingProviders): Promise<R
   return Promise.all(entries.filter(entry => entry.enabled).sort((a, b) => a.provider.localeCompare(b.provider)).map(async entry => {
     const available = entry.status === "ready";
     if (!available) return { id: entry.provider, label: entry.label ?? entry.provider, available, supported: false, reason: "Unavailable on this host.", models: [] };
-    // Model enumeration can fail independently of host readiness.
+    let policy;
+    try { policy = await resolveSubmissionConfig(api, entry.provider, "."); } catch { /* Temporarily unavailable: omit without changing saved consent. */ }
+    if (!policy) return { id: entry.provider, label: entry.label ?? entry.provider, available, supported: false, reason: "Submission-only policy unavailable on this host.", models: [] };
+    // Settings expose only usable routes with an enumerated model.
     let models: RoutingProvider["models"] = [];
     try {
       const result = await api.listModels(entry.provider);
       if (!result.error) models = result.models ?? [];
-    } catch { /* Keep ready providers selectable; retry model discovery at creation. */ }
+    } catch { /* Fail closed without leaking provider errors. */ }
+    if (!models.length) return { id: entry.provider, label: entry.label ?? entry.provider, available, supported: false, reason: "Review models unavailable on this host.", models: [] };
     return { id: entry.provider, label: entry.label ?? entry.provider, available, supported: true, reason: "", models };
   }));
 }

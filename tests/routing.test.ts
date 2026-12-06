@@ -1,4 +1,4 @@
-import { liveSnapshot, routingSnapshot, routingModels } from "./routing-fixtures";
+import { liveSnapshot, routingSnapshot, routingModels, routingControls } from "./routing-fixtures";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import type { PluginHookContext } from "@getpaseo/plugin/server";
 import type { RoutingProviders } from "../shared/routing";
@@ -12,32 +12,32 @@ const providers = () => ({
     { provider: "unavailable", status: "unavailable" as const, enabled: true },
   ])),
   listModels: vi.fn(async (provider: string) => routingModels(provider, [{ id: "vendor/model", label: "Model" }])),
-  listControls: vi.fn(async () => { throw new Error("No native controls exposed"); }),
+  listControls: vi.fn(routingControls),
 });
 
 describe("host-owned provider eligibility", () => {
-  it("offers every enabled ready family without a confinement or mode lookup", async () => {
+  it("offers only enabled providers with a verified submission-only native policy", async () => {
     const api = providers();
     const catalog = await discoverRoutingProviders(api);
-    expect(catalog.filter(p => p.supported).map(p => p.id)).toEqual([...families].sort());
+    expect(catalog.filter(p => p.supported).map(p => p.id)).toEqual(["claude"]);
     expect(catalog.some(p => p.id === "disabled")).toBe(false);
     expect(catalog.find(p => p.id === "unavailable")?.supported).toBe(false);
     expect(api.listModels).not.toHaveBeenCalledWith("disabled");
     expect(api.listModels).not.toHaveBeenCalledWith("unavailable");
-    expect(api.listControls).not.toHaveBeenCalled();
+    expect(api.listControls).toHaveBeenCalledTimes(1);
   });
-  it("does not make model enumeration another eligibility gate", async () => {
+  it("omits unusable model discovery failures", async () => {
     const api = providers();
     api.listModels.mockRejectedValue(new Error("Models unavailable"));
     const catalog = await discoverRoutingProviders(api);
-    expect(catalog.filter(p => p.supported).map(p => p.id)).toEqual([...families].sort());
+    expect(catalog.filter(p => p.supported)).toEqual([]);
     expect(catalog.find(p => p.id === "omp")?.models).toEqual([]);
   });
   it("matches the real SDK catalog readiness contract independent of ordering", async () => {
     const api = providers();
     api.waitForReady.mockResolvedValue(liveSnapshot);
     const catalog = await discoverRoutingProviders(api);
-    expect(catalog.filter(p => p.supported).map(p => p.id)).toEqual(["claude", "codex", "glm-acp-agent", "hermes", "omp", "opencode"]);
+    expect(catalog.filter(p => p.supported).map(p => p.id)).toEqual(["claude"]);
     api.waitForReady.mockResolvedValue(routingSnapshot([...liveSnapshot.entries].reverse()));
     expect(await discoverRoutingProviders(api)).toEqual(catalog);
   });

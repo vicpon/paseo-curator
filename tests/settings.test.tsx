@@ -53,7 +53,7 @@ describe("routing settings UI", () => {
     expect(screen.getByText(/Your selection is used if that review cannot run/)).toBeTruthy();
     expect(screen.getByText(/Reviews normally use the source agent’s provider and model/)).toBeTruthy();
     expect(screen.getByText(/file contents or secrets/)).toBeTruthy();
-    expect(screen.getByText(/The reviewer uses normal tool permissions/)).toBeTruthy();
+    expect(screen.getByText(/only submit its structured review/)).toBeTruthy();
     expect(screen.getByText(/receiving provider’s data policy/)).toBeTruthy();
     expect(screen.queryByText(/OpenCode reviews also receive/)).toBeNull();
     expect(screen.queryByText(/no-write.*instruction.*not enforced/i)).toBeNull();
@@ -78,11 +78,11 @@ describe("routing settings UI", () => {
     expect(save).toHaveBeenCalledWith({}, "revision-1");
   });
   it("saves explicit model changes and can clear fallback while discovery is pending", async () => {
-    const { save } = setup({ fallbackProvider: "codex" });
+    const { save } = setup({ fallbackProvider: "claude" });
     render(<CuratorSettings theme={theme} />);
     await screen.findByRole("option", { name: "Model B" });
     fireEvent.change(screen.getByLabelText("Review model"), { target: { value: "vendor/model-b" } });
-    expect(save).toHaveBeenCalledWith({ fallbackProvider: "codex", fallbackModel: "vendor/model-b" }, "revision-1");
+    expect(save).toHaveBeenCalledWith({ fallbackProvider: "claude", fallbackModel: "vendor/model-b" }, "revision-1");
     fireEvent.change(screen.getByLabelText("Review provider"), { target: { value: "" } });
     expect(save).toHaveBeenLastCalledWith({}, "revision-1");
   });
@@ -112,12 +112,12 @@ it("removes host-disabled providers from rows and selector on refresh without ch
   expect(save).toHaveBeenCalledWith({}, "revision-1");
 });
 
-it("shows all six enabled ready choices without a provider status list", async () => {
+it("shows only verified enabled choices without a provider status list", async () => {
   setup();
   const { container } = render(<CuratorSettings theme={theme} />);
   await screen.findByRole("option", { name: "Claude" });
   expect(Array.from(screen.getByLabelText("Review provider").querySelectorAll("option"), o => o.textContent))
-    .toEqual(["None", "Claude", "Codex", "GLM Agent", "Hermes", "Oh My Pi", "OpenCode"]);
+    .toEqual(["None", "Claude"]);
   for (const text of ["Provider availability and safety", "Providers", "Loading providers", "review blocked",
     "Paseo exposes approval modes", "no verified native read-only", "escalation disabled", "MCP tools denied"]) {
     expect(container.textContent).not.toContain(text);
@@ -165,7 +165,7 @@ it("logs a fixed discovery failure without exposing the thrown error", async () 
   expect(log.mock.calls.flat().join(" ")).not.toContain("PRIVATE-");
 });
 
-it("keeps ready providers selectable after model discovery errors without logging private failures", async () => {
+it("omits unusable providers after model discovery errors without logging private failures", async () => {
   const log = vi.spyOn(console, "info").mockImplementation(() => {});
   const { providers } = setup();
   providers.waitForReady.mockResolvedValue(routingSnapshot([
@@ -175,8 +175,8 @@ it("keeps ready providers selectable after model discovery errors without loggin
   providers.listModels.mockRejectedValue(new Error("PRIVATE-ERROR-TOKEN"));
   render(<CuratorSettings theme={theme} />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Refresh providers" }).hasAttribute("disabled")).toBe(false));
-  expect(screen.getByRole("option", { name: "PRIVATE-HOST-LABEL" })).toBeTruthy();
-  expect(screen.getByRole("option", { name: "PRIVATE-LABEL" })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: "PRIVATE-HOST-LABEL" })).toBeNull();
+  expect(screen.queryByRole("option", { name: "PRIVATE-LABEL" })).toBeNull();
   expect(log.mock.calls.flat().join(" ")).not.toContain("PRIVATE-");
 });
 

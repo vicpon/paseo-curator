@@ -58,7 +58,7 @@ export function CuratorSettings({ theme }: Pick<PluginSurfaceProps, "theme">) {
   }
   return (
     <SettingsSection title="Curator routing"
-      info="Reviews normally use the source agent’s provider and model. Your selection is used if that review cannot run. Review content may include file contents or secrets and is subject to the receiving provider’s data policy. The reviewer uses normal tool permissions."
+      info="Reviews normally use the source agent’s provider and model. Your selection is used if that review cannot run. Review content may include file contents or secrets and is subject to the receiving provider’s data policy. The reviewer can only submit its structured review. Unsupported providers are skipped; only verified providers appear here."
       trailing={<Pressable accessibilityRole="button" accessibilityLabel="Refresh providers"
         accessibilityState={{ disabled: loading }} disabled={loading} onPress={() => setRefresh(value => value + 1)}
         style={({ pressed }) => ({ padding: 8, minHeight: 44, justifyContent: "center", opacity: loading || pressed ? 0.5 : 1 })}>

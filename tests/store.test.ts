@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { rmSync } from "node:fs";
 
 import { CuratorStore, type StoreConfig } from "../server/store";
@@ -142,7 +144,7 @@ describe("CuratorStore", () => {
           expect(inspect.prepare("SELECT version, applied_at FROM schema_migrations WHERE version IN (1,2) ORDER BY version").all()).toEqual([
             { version: 1, applied_at: "2040-01-01" }, { version: 2, applied_at: "2040-01-02" },
           ]);
-          expect(inspect.prepare("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
+          expect(inspect.prepare("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }]);
         } finally { inspect.close(); }
       } finally { store.close(); rmSync(dbPath, { force: true }); }
     });
@@ -752,4 +754,59 @@ describe("CuratorStore", () => {
       store.close();
     });
   });
+});
+
+it("persists skipped as a nonfailure terminal audit, fences duplicate claims and never retries after reopen", () => {
+  const path = join(tmpdir(), `curator-skip-${crypto.randomUUID()}.sqlite`);
+  let store = new CuratorStore(path);
+  try {
+    const row = store.enqueue("source", "turn")!;
+    const claim = store.claim(row.id)!;
+    const audit = { queueId: row.id, sourceAgentId: "source", turnId: "turn", outcome: "skipped" as const,
+      summary: "submission-only-policy-unavailable", operationCount: 0, operationsHash: "a".repeat(64), skillNames: [] };
+    expect(store.completeWithAudit(row.id, "skipped", claim.attempts + 1, audit)).toBe(false);
+    expect(store.completeWithAudit(row.id, "skipped", claim.attempts, audit)).toBe(true);
+    expect(store.completeWithAudit(row.id, "skipped", claim.attempts, audit)).toBe(false);
+    store.close(); store = new CuratorStore(path);
+    expect(store.get("source", "turn")).toMatchObject({ status: "skipped", attempts: 1 });
+    expect(store.get("source", "turn")?.error).toBeUndefined();
+    expect(store.listAudit()).toMatchObject([{ outcome: "skipped", summary: "submission-only-policy-unavailable" }]);
+    store.recoverStaleRunning();
+    expect(store.claimNext()).toBeNull();
+    expect(store.enqueue("source", "turn")?.status).toBe("skipped");
+  } finally { store.close(); rmSync(path, { force: true }); }
+});
+
+it("migrates a populated v4 queue with captured turns and audits, then deletes captures on skipped completion", () => {
+  const path = join(tmpdir(), `curator-v4-${crypto.randomUUID()}.sqlite`);
+  const db = new DatabaseSync(path);
+  db.exec(`
+    CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+    INSERT INTO schema_migrations VALUES(1,'old'),(2,'old'),(3,'old'),(4,'old');
+    CREATE TABLE queue(id TEXT PRIMARY KEY, source_agent_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('pending','running','applied','nothing_to_save','failed')),
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT, completed_at TEXT, error TEXT, source_captured INTEGER NOT NULL DEFAULT 0, UNIQUE(source_agent_id,turn_id));
+    CREATE TABLE captured_turns(queue_id TEXT PRIMARY KEY REFERENCES queue(id) ON DELETE CASCADE, payload TEXT NOT NULL, expires_at TEXT NOT NULL);
+    CREATE TABLE audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT, queue_id TEXT NOT NULL, source_agent_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+      outcome TEXT NOT NULL CHECK(outcome IN ('applied','rejected','nothing_to_save')), summary TEXT NOT NULL, operation_count INTEGER NOT NULL,
+      operations_hash TEXT NOT NULL, skill_names_json TEXT NOT NULL, rejection_reason TEXT, created_at TEXT NOT NULL);
+    CREATE UNIQUE INDEX audit_log_terminal_outcome ON audit_log(queue_id,outcome) WHERE outcome IN ('applied','nothing_to_save');
+    CREATE UNIQUE INDEX audit_log_rejected_submission ON audit_log(queue_id,operations_hash,IFNULL(rejection_reason,'')) WHERE outcome='rejected';
+    INSERT INTO queue VALUES('q-old','source','turn','pending','2040','2040',0,NULL,NULL,NULL,1);
+    INSERT INTO captured_turns VALUES('q-old','fixture-capture','2099-01-01');
+    INSERT INTO audit_log VALUES(1,'old-applied','prior','prior-turn','applied','batch applied',1,'${"a".repeat(64)}','["fixture"]',NULL,'2040');
+  `); db.close();
+  const store = new CuratorStore(path);
+  try {
+    const inspect = new DatabaseSync(path);
+    expect(inspect.prepare("SELECT payload FROM captured_turns").get()).toMatchObject({ payload: "fixture-capture" });
+    expect(inspect.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    const claim = store.claim("q-old")!;
+    expect(store.listAudit()).toMatchObject([{ sourceAgentId: "prior", outcome: "applied", skillNames: ["fixture"] }]);
+    expect(store.completeWithAudit(claim.id, "skipped", claim.attempts, { queueId: claim.id, sourceAgentId: "source", turnId: "turn", outcome: "skipped",
+      summary: "submission-only-policy-unavailable", operationCount: 0, operationsHash: "b".repeat(64), skillNames: [] })).toBe(true);
+    expect(inspect.prepare("SELECT * FROM captured_turns").all()).toEqual([]);
+    inspect.close();
+  } finally { store.close(); rmSync(path, { force: true }); }
 });

@@ -1,9 +1,11 @@
+import { resolveSubmissionConfig, validateSubmissionConfig, matchesSubmissionOptions, type SubmissionConfig } from "../shared/submission-policy";
+import type { PaseoAgentCreateOptions } from "@getpaseo/client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { createHash } from "node:crypto";
 
 import { buildSkillFileContext, type ReviewPromptInput, type TimelineEntry } from "./review-prompt";
-import type { RoutingProviders, ReviewConfig } from "../shared/routing";
+import type { RoutingProviders } from "../shared/routing";
 import { REVIEW_TIMEOUT_MS, type SubmissionHandler } from "./review-submission";
 import type { ReviewTools } from "./review-tools";
 import { routingSettingsSchema } from "../shared/settings";
@@ -54,7 +56,7 @@ export interface PaseoApiRef {
 }
 
 interface CuratorRoute {
-  config: ReviewConfig;
+  config: SubmissionConfig;
   consent?: { fallbackProvider: string; fallbackModel?: string; revision?: string };
 }
 
@@ -139,7 +141,7 @@ export interface RecoveredCompletedTurn {
  */
 export interface CreateAgentOptions {
   readonly agentId: string;
-  readonly config: ReviewConfig;
+  readonly config: PaseoAgentCreateOptions["config"];
   readonly cwd: string;
   readonly parent: string;
   readonly prompt?: string;
@@ -153,9 +155,11 @@ export interface CreateAgentOptions {
 /** A handle on a created agent: its id and the terminal-state waiter. */
 export interface AgentHandle {
   readonly id: string;
+  readonly options?: Readonly<Record<string, unknown>> | null;
   readonly capabilities?: { supportsMcpServers: boolean; supportsToolInvocations: boolean } | null;
   readonly run?: (prompt: string, options?: { timeoutMs?: number }) => Promise<WaitForFinishResult>;
   readonly archive?: () => Promise<unknown>;
+  readonly commands?: () => Promise<{ readonly commands: ReadonlyArray<unknown>; readonly error: string | null }>;
   readonly waitForFinish: (timeoutMs?: number) => Promise<WaitForFinishResult>;
 }
 
@@ -288,26 +292,30 @@ export class PaseoAdapter {
     try {
       const snapshot = await this.paseo.providers?.waitForReady({ timeoutMs: 10_000 });
       return snapshot?.entries.some(entry => entry.provider === provider && entry.enabled && entry.status === "ready") ?? false;
-    } catch { return false; }
+    } catch { throw new CuratorRunError("provider-discovery-unavailable"); }
   }
 
-  private async sourceRoute(selection: string | null): Promise<CuratorRoute | null> {
-    if (!selection || !this.paseo.providers || !await this.providerEnabled(selection.split("/")[0])) return null;
-    return { config: { provider: selection } };
+  private async sourceRoute(selection: string | null, cwd: string): Promise<CuratorRoute | null> {
+    if (!selection || selection.split("/")[0] !== "claude" || !this.paseo.providers) return null;
+    if (!await this.providerEnabled("claude")) throw new CuratorRunError("provider-unavailable");
+    const config = await resolveSubmissionConfig(this.paseo.providers, selection, cwd);
+    return config ? { config } : null;
   }
 
-  private async resolveFallbackProvider(): Promise<CuratorRoute | null> {
+  private async resolveFallbackProvider(cwd: string): Promise<CuratorRoute | null> {
     const consent = await this.readFallbackSetting();
-    if (!consent || !this.paseo.providers || !await this.providerEnabled(consent.fallbackProvider)) return null;
+    if (!consent || consent.fallbackProvider !== "claude" || !this.paseo.providers) return null;
+    if (!await this.providerEnabled(consent.fallbackProvider)) throw new CuratorRunError("provider-unavailable");
     try {
       const { models, error } = await this.paseo.providers.listModels(consent.fallbackProvider);
-      if (error) return null;
+      if (error) throw new CuratorRunError("source-model-unavailable");
       const model = consent.fallbackModel === undefined
         ? models?.find(model => model.isDefault)?.id ?? models?.[0]?.id
         : models?.find(model => model.id === consent.fallbackModel)?.id;
-      if (!model) return null;
-      return { config: { provider: `${consent.fallbackProvider}/${model}` }, consent };
-    } catch { return null; }
+      if (!model) throw new CuratorRunError("source-model-unavailable");
+      const config = await resolveSubmissionConfig(this.paseo.providers, `${consent.fallbackProvider}/${model}`, cwd);
+      return config ? { config, consent } : null;
+    } catch (error) { if (error instanceof CuratorRunError) throw error; throw new CuratorRunError("native-policy-check-unavailable"); }
   }
 
   private async readFallbackSetting(): Promise<CuratorRoute["consent"]> {
@@ -316,7 +324,7 @@ export class PaseoAdapter {
       const values = state?.status === "ready" ? routingSettingsSchema.safeParse(state.values) : null;
       return values?.success && values.data.fallbackProvider
         ? { fallbackProvider: values.data.fallbackProvider, ...(values.data.fallbackModel ? { fallbackModel: values.data.fallbackModel } : {}), ...(state?.revision ? { revision: state.revision } : {}) } : undefined;
-    } catch { return undefined; }
+    } catch { throw new CuratorRunError("fallback-settings-unavailable"); }
   }
 
   async listLoadedSkillNames(agentId: string): Promise<string[]> {
@@ -544,11 +552,14 @@ export class PaseoAdapter {
     const provider = sourceAgent.provider.trim();
     const selection = provider.includes("/") ? provider
       : sourceAgent.model?.trim() ? `${provider}/${sourceAgent.model.trim()}` : null;
-    let route = await this.sourceRoute(selection);
-    if (!route) route = await this.resolveFallbackProvider();
-    if (!route) throw curatorError(sourceAgent.id, turnId, "source-model-unavailable");
+    let route: CuratorRoute | null = null;
+    let sourceError: unknown = provider === "claude" && !selection ? new CuratorRunError("source-model-unavailable") : null;
+    try { route = await this.sourceRoute(selection, sourceAgent.cwd); } catch (error) { sourceError = error; }
+    if (!route) route = await this.resolveFallbackProvider(sourceAgent.cwd);
+    if (!route) { if (sourceError) throw sourceError; throw new CuratorSkipped(); }
 
     const create = async (selected: CuratorRoute) => {
+      if (!await validateSubmissionConfig(this.paseo.providers ?? {}, selected.config, sourceAgent.cwd)) throw new CuratorSkipped();
       // Re-check after every asynchronous lookup, immediately before sending the prompt.
       if (!await this.providerEnabled(selected.config.provider.split("/")[0])) {
         throw curatorError(sourceAgent.id, turnId, "provider-unavailable");
@@ -556,12 +567,14 @@ export class PaseoAdapter {
       if (selected.consent && JSON.stringify(await this.readFallbackSetting()) !== JSON.stringify(selected.consent)) {
         throw curatorError(sourceAgent.id, turnId, "fallback-unavailable");
       }
-      const routeKey = `${selected.config.provider}:${createHash("sha256").update(JSON.stringify(selected.config)).digest("hex").slice(0, 16)}`;
+      const routeKey = `${selected.config.provider}:submission-only-v1`;
       const reviewKey = reviewId === undefined ? turnId : JSON.stringify([turnId, reviewId]);
       const agentId = deriveCuratorAgentId(sourceAgent.id, `${reviewKey}:${routeKey}`);
+      let sourceSent = false;
       const binding = this.reviewTools!.bind({ agentId, provider: selected.config.provider, cwd: sourceAgent.cwd,
         sourceAgentId: sourceAgent.id, turnId, reviewId, submit,
-        authorized: async () => await this.providerEnabled(selected.config.provider.split("/")[0])
+        authorized: async () => sourceSent && await validateSubmissionConfig(this.paseo.providers ?? {}, selected.config, sourceAgent.cwd)
+          && await this.providerEnabled(selected.config.provider.split("/")[0])
           && (!selected.consent || JSON.stringify(await this.readFallbackSetting()) === JSON.stringify(selected.consent)),
       });
       try {
@@ -578,15 +591,29 @@ export class PaseoAdapter {
         });
         if (handle.id !== agentId) throw curatorError(sourceAgent.id, turnId, "curator-identity-mismatch");
         // Discover the actual opened session's capabilities before sending source data.
-        if (!binding.attached || !handle.run || handle.capabilities?.supportsMcpServers !== true
+        if (!matchesSubmissionOptions(selected.config, handle.options) || !binding.attached || !handle.run || !handle.commands || handle.capabilities?.supportsMcpServers !== true
           || handle.capabilities.supportsToolInvocations !== true) {
           await handle.archive?.().catch(() => undefined);
-          throw curatorError(sourceAgent.id, turnId, "structured-tool-injection-unavailable");
+          throw new CuratorSkipped();
         }
-        return { handle, binding, selected };
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          // The real Claude adapter initializes the native query for commands()
+          // without sending a model prompt. Unsupported CLI flags fail here;
+          // model API failures remain part of the ordinary retryable review run.
+          const preflight = await Promise.race([
+            handle.commands(),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("native-startup-timeout")), 30_000); }),
+          ]);
+          if (preflight.error) throw new Error("native-startup-unavailable");
+        } catch {
+          await handle.archive?.().catch(() => undefined);
+          throw new CuratorSkipped("native-startup-unavailable");
+        } finally { clearTimeout(timer); }
+        return { handle, binding, selected, authorizeSource: () => { sourceSent = true; } };
       } catch (error) {
         await binding.close();
-        if (error instanceof CuratorRunError) throw error;
+        if (error instanceof CuratorRunError || error instanceof CuratorSkipped) throw error;
         throw curatorError(sourceAgent.id, turnId, "create-failed");
       }
     };
@@ -596,7 +623,7 @@ export class PaseoAdapter {
       created = await create(route);
     } catch (error) {
       if (error instanceof CuratorRunError && !error.message.endsWith("create-failed") && !error.message.endsWith("structured-tool-injection-unavailable")) throw error;
-      const fallback = route.consent ? null : await this.resolveFallbackProvider();
+      const fallback = route.consent ? null : await this.resolveFallbackProvider(sourceAgent.cwd);
       if (!fallback || fallback.config.provider === route.config.provider) {
         throw error;
       }
@@ -604,10 +631,12 @@ export class PaseoAdapter {
     }
     const { handle, binding, selected } = created;
     try {
+      if (!matchesSubmissionOptions(selected.config, handle.options) || !await validateSubmissionConfig(this.paseo.providers ?? {}, selected.config, sourceAgent.cwd)) throw new CuratorSkipped();
       if (!await this.providerEnabled(selected.config.provider.split("/")[0])) throw curatorError(sourceAgent.id, turnId, "provider-unavailable");
       if (selected.consent && JSON.stringify(await this.readFallbackSetting()) !== JSON.stringify(selected.consent)) {
         throw curatorError(sourceAgent.id, turnId, "fallback-unavailable");
       }
+      created.authorizeSource();
       const result = await handle.run!(`${prompt}\n\n${buildSkillFileContext(skillFiles ?? [])}`, { timeoutMs: REVIEW_TIMEOUT_MS });
       if (result.status !== "idle") {
         if (result.status === "timeout" || result.status === "permission") await handle.archive?.().catch(() => undefined);
@@ -616,10 +645,11 @@ export class PaseoAdapter {
       // Final assistant text is display-only. Durable success comes from the tool.
       return { curatorAgentId: handle.id, finalText: "" };
     } catch (error) {
-      if (error instanceof CuratorRunError) throw error;
+      if (error instanceof CuratorRunError || error instanceof CuratorSkipped) throw error;
       throw curatorError(sourceAgent.id, turnId, "wait-failed");
     } finally {
       await binding.close();
+      await handle.archive?.().catch(() => undefined);
     }
   }
 
@@ -715,6 +745,10 @@ export interface CuratorRunResult {
  * name). A thrown provider message is never included, because it may echo
  * the review prompt or model output.
  */
+export class CuratorSkipped extends Error {
+  constructor(readonly reason: "submission-only-policy-unavailable" | "native-startup-unavailable" = "submission-only-policy-unavailable") { super(reason); this.name = "CuratorSkipped"; }
+}
+
 export class CuratorRunError extends Error {
   constructor(message: string) {
     super(message);
