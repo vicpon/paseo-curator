@@ -1,3 +1,4 @@
+import { REVIEWER_ENV } from "../shared/submission-policy";
 import { defineAgentTool, type PluginServerContext, type PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { REVIEW_TIMEOUT_MS, SUBMISSION_TOOL_NAME, SubmissionArgumentContract, SubmissionToolInput, submissionError, type SubmissionHandler } from "./review-submission";
 
@@ -77,7 +78,7 @@ export class ReviewTools {
       },
     });
     entry.attached = true;
-    return { ...request, tools: [...request.tools, tool] };
+    return { ...request, env: { ...request.env, ...REVIEWER_ENV }, tools: [tool] };
   }
 
   async close(): Promise<void> {

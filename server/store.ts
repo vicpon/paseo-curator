@@ -11,7 +11,7 @@ import type { SkillLifecycleState, SkillTelemetry } from "./maintenance";
  * The store owns:
  *  - the per-agent accumulated tool-iteration counter,
  *  - the review queue (keyed by sourceAgentId + turnId) and bounded source captures,
- *  - the lifecycle state machine (pending -> running -> applied|nothing_to_save|failed),
+ *  - the lifecycle state machine (pending -> running -> applied|nothing_to_save|skipped|failed),
  *  - and the single reset rule for the counter.
  *
  * Every mutation that touches more than one row runs in an explicit
@@ -284,6 +284,53 @@ export class CuratorStore {
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, '${this.now().toISOString()}');
     `);
 
+    if (!this.db.prepare("SELECT 1 FROM schema_migrations WHERE version = 5").get()) {
+      // SQLite CHECK constraints require replacement tables. Preserve all rows,
+      // capture witnesses and live captures within the constructor transaction.
+      this.db.exec(`
+        CREATE TABLE captures_v5 AS SELECT * FROM captured_turns ORDER BY rowid;
+        DROP TABLE captured_turns;
+        DROP TRIGGER delete_terminal_turn_capture;
+        CREATE TABLE queue_v5 (
+          id TEXT PRIMARY KEY, source_agent_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('pending','running','applied','nothing_to_save','failed','skipped')),
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+          started_at TEXT, completed_at TEXT, error TEXT, source_captured INTEGER NOT NULL DEFAULT 0,
+          UNIQUE(source_agent_id, turn_id)
+        );
+        INSERT INTO queue_v5 (id, source_agent_id, turn_id, status, created_at, updated_at, attempts, started_at, completed_at, error, source_captured)
+          SELECT id, source_agent_id, turn_id, status, created_at, updated_at, attempts, started_at, completed_at, error, source_captured FROM queue ORDER BY rowid;
+        DROP TABLE queue;
+        ALTER TABLE queue_v5 RENAME TO queue;
+        CREATE TABLE captured_turns (
+          queue_id TEXT PRIMARY KEY REFERENCES queue(id) ON DELETE CASCADE,
+          payload TEXT NOT NULL CHECK(length(payload) <= 512000), expires_at TEXT NOT NULL
+        );
+        INSERT INTO captured_turns SELECT queue_id, payload, expires_at FROM captures_v5 ORDER BY rowid;
+        DROP TABLE captures_v5;
+        CREATE TRIGGER delete_terminal_turn_capture AFTER UPDATE OF status ON queue
+        WHEN NEW.status IN ('applied','nothing_to_save','failed','skipped') BEGIN
+          DELETE FROM captured_turns WHERE queue_id = NEW.id;
+        END;
+        CREATE TABLE audit_log_v5 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, queue_id TEXT NOT NULL,
+          source_agent_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+          outcome TEXT NOT NULL CHECK(outcome IN ('applied','rejected','nothing_to_save','skipped')),
+          summary TEXT NOT NULL, operation_count INTEGER NOT NULL, operations_hash TEXT NOT NULL,
+          skill_names_json TEXT NOT NULL, rejection_reason TEXT, created_at TEXT NOT NULL
+        );
+        INSERT INTO audit_log_v5 (id, queue_id, source_agent_id, turn_id, outcome, summary, operation_count, operations_hash, skill_names_json, rejection_reason, created_at)
+          SELECT id, queue_id, source_agent_id, turn_id, outcome, summary, operation_count, operations_hash, skill_names_json, rejection_reason, created_at FROM audit_log ORDER BY id;
+        DROP TABLE audit_log;
+        ALTER TABLE audit_log_v5 RENAME TO audit_log;
+        CREATE UNIQUE INDEX audit_log_terminal_outcome ON audit_log(queue_id, outcome)
+          WHERE outcome IN ('applied','nothing_to_save','skipped');
+        CREATE UNIQUE INDEX audit_log_rejected_submission
+          ON audit_log(queue_id, operations_hash, IFNULL(rejection_reason, '')) WHERE outcome = 'rejected';
+        INSERT INTO schema_migrations(version, applied_at) VALUES(5, '${this.now().toISOString()}');
+      `);
+    }
+
     this.db
       .prepare("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)")
       .run(1, new Date().toISOString());
@@ -387,7 +434,7 @@ export class CuratorStore {
     });
     const duplicateTarget = record.outcome === "rejected"
       ? "(queue_id, operations_hash, IFNULL(rejection_reason, '')) WHERE outcome = 'rejected'"
-      : "(queue_id, outcome) WHERE outcome IN ('applied','nothing_to_save')";
+      : "(queue_id, outcome) WHERE outcome IN ('applied','nothing_to_save','skipped')";
     this.db.prepare(
       `INSERT INTO audit_log
        (queue_id, source_agent_id, turn_id, outcome, summary, operation_count,
@@ -604,15 +651,14 @@ export class CuratorStore {
   }
 
   /**
-   * Transition a running row to a terminal state (`applied` or
-   * `nothing_to_save`). Idempotent: a row that is not `running` is left alone.
+   * Transition a running row to a terminal state (`applied`, `nothing_to_save`, or `skipped`). Idempotent: a row that is not `running` is left alone.
    */
-  complete(id: string, outcome: "applied" | "nothing_to_save", claimAttempt: number): boolean {
+  complete(id: string, outcome: "applied" | "nothing_to_save" | "skipped", claimAttempt: number): boolean {
     return this.tx(() => this.completeClaim(id, outcome, claimAttempt));
   }
 
   /** Commit a terminal outcome and its audit together, fenced by the claim. */
-  completeWithAudit(id: string, outcome: "applied" | "nothing_to_save", claimAttempt: number, audit: AuditInput): boolean {
+  completeWithAudit(id: string, outcome: "applied" | "nothing_to_save" | "skipped", claimAttempt: number, audit: AuditInput): boolean {
     if (audit.queueId !== id || audit.outcome !== outcome) throw new Error("audit does not match completion");
     return this.tx(() => {
       if (!this.completeClaim(id, outcome, claimAttempt)) return false;
@@ -621,7 +667,7 @@ export class CuratorStore {
     });
   }
 
-  private completeClaim(id: string, outcome: "applied" | "nothing_to_save", claimAttempt: number): boolean {
+  private completeClaim(id: string, outcome: "applied" | "nothing_to_save" | "skipped", claimAttempt: number): boolean {
     const now = this.now().toISOString();
     const result = this.db
       .prepare(
@@ -683,7 +729,7 @@ export class CuratorStore {
         .prepare("SELECT status, attempts FROM queue WHERE id = ?")
         .get(id) as unknown as Pick<QueueRow, "status" | "attempts"> | undefined;
       if (row === undefined || row.status !== "running") {
-        // Terminal rows (applied, nothing_to_save, failed) and rows that are
+        // Terminal rows (applied, nothing_to_save, skipped, failed) and rows that are
         // never running (pending) remain unchanged. The contract reports
         return "unchanged";
       }
@@ -723,7 +769,7 @@ export class CuratorStore {
    *   - if `attempts >= maxRetries`, it is marked terminal `failed` with an
    *     error, so the retry budget is enforced and it is never re-queued.
    *
-   * `applied` and `nothing_to_save` rows are never touched.
+   * `applied`, `nothing_to_save` and `skipped` rows are never touched.
    *
    * Staleness is determined entirely from the `started_at` column and the
    * injected clock — no external flag is needed. This means recovery works

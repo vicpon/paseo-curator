@@ -18,7 +18,7 @@ The manifest uses local `assets/native-*.png` strings so Git and package install
 - No existing applied activity row could be reached in live history. The **Self-improvement review — updated …** screenshot is missing; no synthetic evidence is supplied.
 - A local-directory details page does not consume these overview/media/icon fields as a reviewed registry listing does. Native settings were captured, but the full registry header/carousel/overview/details rendering has not been verified for this revision.
 - Registry review must approve a pinned artifact and may override listing text/media. This work does not update the registry submission or post a review reply.
-- Review agents retain provider-native tools, including writes and commands. Structured-operation checks do not confine those tools. Acceptance of that posture remains a registry decision.
+- Current reviewers require native submission-only enforcement; see [the current matrix](routing.md). Current native desktop and compact settings captures show only None/Claude after an authorized exact-head local install and Curator-only reload. Saved provider/model were restored exactly after revocation/persistence checks; see capture provenance.
 
 See [capture provenance](screenshots/README.md), [routing details](routing.md), and the [documentation index](README.md).
 

@@ -5,7 +5,7 @@ import { SkillManager } from "../server/skill-manager";
 import { PaseoAdapter, type CreateAgentOptions } from "../server/paseo-adapter";
 import { reviewHost, reviewMcpBridge } from "./review-host";
 import { createSkill, makeTempRoot, cleanupRoot, skillMd } from "./fixtures";
-import { routingSnapshot, routingModels } from "./routing-fixtures";
+import { routingSnapshot, routingModels, routingControls } from "./routing-fixtures";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -26,23 +26,23 @@ it.each([
   let runs = 0;
   const replies: unknown[] = [];
   const adapter = new PaseoAdapter({ providers: {
-    waitForReady: async () => routingSnapshot([{ provider: "custom", enabled: true, status: "ready" }]),
-    listModels: async provider => routingModels(provider, []),
+    waitForReady: async () => routingSnapshot([{ provider: "claude", enabled: true, status: "ready" }]),
+    listModels: async provider => routingModels(provider, []), listControls: routingControls,
   }, agents: {
     ref: () => { throw new Error("not used"); },
     create: async (options: CreateAgentOptions) => {
       expect(options.prompt).toBeUndefined();
       const opened = await host.open(options) as { tools: Array<{ inputSchema: Record<string, unknown>; name: string }> };
-      const unauthorized = await host.agentTools.call("source-attack", { id: "source", provider: "custom", cwd: root,
+      const unauthorized = await host.agentTools.call("source-attack", { id: "source", provider: "claude", cwd: root,
         parentAgentId: null, workspaceId: null, background: true, metadata: { "paseo.curator": true }, title: "spoof" }, "submit_review", {}, {} as never);
       expect(unauthorized.isError).toBe(true);
       expect(opened.tools[0].name).toBe("submit_review");
       expect(opened.tools[0].inputSchema).toMatchObject({ type: "object", properties: { operations: { description: expect.any(String) } } });
       expect(JSON.stringify(opened.tools[0].inputSchema)).toContain('"type":"array"');
       const mcp = await reviewMcpBridge(host, options, opened);
-      return { id: options.agentId, capabilities: { supportsMcpServers: true, supportsToolInvocations: true },
+      return { id: options.agentId, options: options.config.options, capabilities: { supportsMcpServers: true, supportsToolInvocations: true }, commands: async () => ({ commands: [], error: null }),
         waitForFinish: async () => { throw new Error("must use run after discovery"); },
-        run: async () => {
+        run: async (prompt: string) => {
           runs++;
           replies.push(await mcp.call({ outcome: "saved", operations }));
           if (exhausted) {
@@ -61,7 +61,7 @@ it.each([
     },
   } }, undefined, host.reviews);
   const orchestrator = new CuratorOrchestrator({ store, skillManager: new SkillManager(root), schedule: () => {}, listSkills: async () => [],
-    adapter: { runCurator: adapter.runCurator.bind(adapter), readWholeTurn: async () => ({ sourceAgentId: "source", turnId: "turn", provider: "custom/model",
+    adapter: { runCurator: adapter.runCurator.bind(adapter), readWholeTurn: async () => ({ sourceAgentId: "source", turnId: "turn", provider: "claude/model",
       model: null, cwd: root, entries: [], usedSkillNames: [], toolIterations: 10 }) } });
   try {
     store.enqueue("source", "turn");

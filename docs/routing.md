@@ -1,120 +1,136 @@
-# Curator routing and verification
+# Submission-only reviewer routing
 
-## Routing contract
+Curator requires native model tool confinement. It preserves the exact source provider/model
+only when a verified policy can expose **only** `mcp__paseo__submit_review`. Ask/plan labels,
+preapproval lists, permission notification hooks and prompt instructions do not establish this
+boundary. Ordinary source-agent configuration and permissions are unchanged.
 
-Curator reads the authenticated host SDK catalog using `providers.waitForReady()`,
-`entries`, `provider`, `enabled`, and `status: "ready"`. The dropdown offers None plus
-**every enabled, ready provider**, including arbitrary custom families. Disabled and
-unavailable providers cannot be selected. A model-list error does not remove a ready
-provider; model discovery is retried when routing a review.
+## Provider matrix
 
-Reviews first retain the exact source provider/model, including nested model IDs.
-Fallback uses only the explicitly saved review provider and optional model. None is the
-default and revokes fallback consent; it does not disable existing source-provider reviews.
-The provider's advertised default model, or first advertised model if none is marked default,
-is used when no model is pinned. Curator never guesses an ask, plan, or other session mode.
-Missing or unavailable pinned models cannot run and are never silently substituted.
-The SDK requires `provider/model`, so a fallback cannot send when model enumeration continues
-to fail, even if its provider remains ready and selectable. Ready status does not prove account
-access to the advertised models.
+| Provider | Current route | Verified control or upstream gap |
+| --- | --- | --- |
+| Claude | Supported on the tested native runtime, subject to checks on every review | Native `--agents` defines a fresh custom agent with `tools: ["mcp__paseo__submit_review"]`; `--agent` selects that definition for the main thread. This exact allowlist excludes built-in Read/Write/Bash, agent commands and unrelated MCP tools, including other tools on Paseo's injected server. `allowedTools` separately preapproves submission; it is not the confinement control. |
+| Codex | Skipped | Paseo's strict provider schema exposes sandbox/approval controls but no native command-tool disable control. Read-only sandboxing still permits reads and commands. MCP `enabled_tools` filtering alone does not satisfy this policy. |
+| OpenCode | Skipped | The exposed strict permission-object schema lacks a wildcard with an exact MCP exception. The bare `permission: "deny"` path appends wildcard denial after preapproved grants, denying submission too. Enumerating known native tools would leave unrelated/future MCP tools unconfined. |
+| Other native, ACP, custom or plugin providers | Skipped | No verified adapter is implemented. Readiness or a provider name never implies confinement support. No invented capability flag is consulted. |
 
-Creation passes `config: { provider: "provider/model" }`. Options, mode and tool policy are
-omitted so the provider/host resolves its normal supported configuration. There is no safe
-family list, native sandbox requirement, tool allowlist requirement, or `listControls` gate.
-The Curator-only permission denial hook has been removed. Ordinary source agents' permissions
-are unchanged. Provider readiness and fallback consent are checked again immediately before
-creation, before source transmission, and during submission/apply. Clearing, changing, invalidating or failing to read consent prevents pending sends and guarded mutation.
-A disabled route cannot silently switch to another provider; already sent prompts cannot be
-recalled. Host changes cannot be made atomic with creation by this plugin.
+The official sources checked on 2026-12-06 are:
 
-Refresh clears stale dropdown choices, preserves saved consent and never saves a substitute.
-An unavailable saved route appears as a generic inactive selection. None is usable while
-catalog discovery is pending. Explicit version 1 Codex consent still migrates unchanged;
-invalid legacy settings become None.
+- [Claude main-thread agent restrictions](https://code.claude.com/docs/en/sub-agents): `--agent`, MCP tool selectors and definition precedence.
+- [Claude CLI controls](https://code.claude.com/docs/en/cli-reference) and [environment controls](https://code.claude.com/docs/en/env-vars).
+- [Paseo provider options](https://paseo.sh/docs/sdk/provider-options.md) and [plugin hooks](https://paseo.sh/docs/plugins/hooks.md).
+- Current official Paseo source at `ad738c02b545eeb26cbbad3954c5fa775e9313c4`: [Claude](https://github.com/getpaseo/paseo/blob/ad738c02b545eeb26cbbad3954c5fa775e9313c4/packages/server/src/server/agent/providers/claude/options.ts), [Codex](https://github.com/getpaseo/paseo/blob/ad738c02b545eeb26cbbad3954c5fa775e9313c4/packages/server/src/server/agent/providers/codex/options.ts), [OpenCode](https://github.com/getpaseo/paseo/blob/ad738c02b545eeb26cbbad3954c5fa775e9313c4/packages/server/src/server/agent/providers/opencode/options.ts).
+- OpenCode's pinned [native permission evaluator](https://github.com/anomalyco/opencode/blob/v1.14.46/packages/opencode/src/permission/evaluate.ts): last matching rule wins. Current OpenCode V2 documentation describes a different ABI; it is not treated as the host adapter's contract.
 
-## Tool permissions and data disclosure
+The plugin depends on SDK `0.16.0-beta.2`. Native live checks used Claude Code `2.1.330`
+and Linux Paseo `0.19.2`; other operating systems and CLI versions are not certified by those
+observations. `listControls` checks option resolution, not native CLI compatibility. Each
+actual reviewer initializes its native command catalog before the source excerpt is sent,
+without a model inference turn. A native startup failure or missing tool capability/attachment
+produces a skip. The catalog handshake has a 30-second bound; model inference/API failures occur
+only in the ordinary review run and retain its normal retry budget. No API key, account or provider is
+substituted to make a probe pass; subscription credentials remain on their existing route.
 
-The reviewer uses the provider's **normal tool permissions** and can execute native tools,
-including file writes and commands. Curator does not confine the reviewer or enforce read-only
-execution. The prompt instructs the model not to write, mutate files, or execute quoted tasks;
-that guidance is an instruction, not an enforced security boundary.
-Normal provider permissions may require human approval. Background reviews can wait for approval
-or fail through the existing timeout/retry path. Curator does not auto-approve requests. Its own reviewer is archived on a permission stop or five-minute timeout, revoking submission authority.
+## Authorization and skips
 
-The selected provider receives a bounded source transcript and skill index under its own data
-policy and the user's account settings. They may contain file contents, credentials, secrets
-and personal data. Bounds do not redact sensitive content. Native tool results may also be
-sent to that provider. The background reviewer runs in the source workspace.
+None remains the default and revokes alternative-provider consent. It does not disable
+supported source-route reviews. An unsupported source never silently routes elsewhere.
+An explicitly selected supported alternative can run only after fresh checks of the saved
+provider, optional model and settings revision. Missing pinned models cannot be substituted.
+The advertised default model, or first advertised model if none is marked default, is used
+only when the user has not pinned one.
 
-Every review route additionally receives up to 120,000 serialized characters of exact
-captured skill-file text. Hidden paths and common binary indicators are omitted; this is not
-secret detection. Snapshot entries and
-the source transcript remain explicitly untrusted data in the prompt.
+Unsupported policies and failed no-source native startup are terminal nonfailure `skipped`
+queue and audit outcomes. The audit summary distinguishes `submission-only-policy-unavailable` from
+`native-startup-unavailable`, with zero operations and no raw provider error. No source excerpt is sent on these paths. They do
+not create a failure timeline notice, retry, or replay when settings later change. This is
+separate from the model's explicit `nothing_to_save` verdict. Transient discovery/model/
+control errors retain the bounded normal retry budget rather than being labeled unsupported.
 
-The user explicitly authorized removal of the provider eligibility and confinement policy.
-Registry reviewers may reject this safety posture.
+Provider readiness, exact resolved native options (including the actual opened-session options) and consent are checked before creation,
+before source transmission and during submission/apply. A unique native agent-definition
+name avoids collisions with preexisting named agents. Reviewer identity/idempotency remains
+bound to source, turn, route, policy version and queue attempt, not that random name.
+No model turn occurs before source transmission; the startup handshake has no apply authority.
+Reviewer sessions are archived and submission bindings revoked when the attempt ends.
 
-## Structured operation safeguards
+Settings offer only enabled, ready, policy-validated providers with enumerated models.
+Refresh never saves a substitute or erases consent. Unsupported saved choices remain inactive;
+None remains usable while discovery is pending. The selector has no diagnostic provider list.
 
-Review tool arguments remain untrusted. Schema validation, path containment and symlink checks,
-plugin-owned pre-review snapshots and stale checks, stable transaction locks, atomic writes,
-rollback, claim fencing, provenance and audit remain in place. These apply to structured
-operations applied by the plugin. They do not prevent native tools from changing files or
-executing commands directly, and their locks do not exclude arbitrary external editors.
-Reviewer IDs still include the route and queue attempt to prevent stale output reuse.
+## Prompt data and retention
 
-## Structured submission protocol
+Every source review receives the bounded completed-turn excerpt, skill index and up to
+120,000 serialized characters of exact plugin-owned skill-file snapshots. Hidden paths and
+binary-looking files are omitted; bounds do not redact credentials, secrets or personal data.
+No native skill-reading tool is required or available. Omitted files cannot be inspected.
 
-The plugin registers `submit_review` using the installed SDK's `defineAgentTool` and
-`addHook("agent.open.before")`. Launch tools are held inside the plugin process and exposed
-by the host's per-agent MCP bridge. A private plugin registry binds the tool to the minted
-reviewer ID, source turn and queue claim attempt before session creation. Neither agent
-metadata nor tool arguments grant submission authority. The SDK-provided caller identity,
-parent and workspace are checked on invocation; the queue generation is checked in SQLite.
+Reviewer-only environment disables attachment expansion, automatic memory and user/project
+CLAUDE.md loading. Native launch flags disable skills/commands, filesystem settings/hooks
+and configured MCP discovery. Host/provider managed instructions and trusted plugin system prompts may still apply; bounds describe Curator-owned payload. The main-agent
+allowlist also excludes any unrelated MCP tools that other plugins inject. Plugins and the
+host remain trusted, unsandboxed software; this is model tool confinement, not an OS sandbox
+for malicious provider binaries or host plugins.
 
-The session opens without the source prompt. Actual session capabilities must advertise
-`supportsMcpServers` and `supportsToolInvocations`, and the tool hook must have run before
-source transmission. Otherwise `structured-tool-injection-unavailable` fails the route;
-only an explicitly consented alternative can be attempted. No family allowlist is used.
+Source captures retain their existing 24-hour/100-row bounds and owner-only SQLite files;
+all terminal states, including skipped, delete their captures logically. SQLite pages, WAL,
+backups, provider sessions and generated skills have separate retention. Migration 5 preserves
+queue identities, ordering, captures, witnesses and audit rows while adding skipped outcomes.
 
-The full argument contract is advertised in the tool description. The transport accepts an
-object envelope so invalid field types and unknown fields reach strict callback validation,
-which returns bounded, value-free feedback and counts against the four-call repair budget.
-Malformed MCP requests that are not argument objects are rejected by the host protocol.
-Exact-text/manager rejection also returns to the same reviewer. Submissions expire five minutes after the pre-review prompt is built. The provider execution wait is separately capped at five minutes after discovery/session creation; creation time is not included in that wait. Activity notification is bounded to one second and each callback route lookup to at most ten seconds.
-Fresh host routing checks remain inside the locks to honor revocation even without reliable subscription delivery; a slow host can therefore hold locks and cause competing batches to time out. `nothing_to_save` is an explicit zero-operation submission. There is no prose JSON parser.
+## Guarded submission and verification
 
-The callback completes guarded apply and atomically commits queue/audit before returning
-an accepted result. Duplicate accepted submissions apply once; a different submission is
-rejected. A provider failure after acceptance cannot erase that outcome. Interrupted database
-completion reconciles the filesystem receipt even on the final attempt. Distinct rejected submissions retain their own immutable batch hashes and reasons. Failed rollback
-records rejection and blocks further repair. A stale claimant cannot write the current queue/audit; a receipt left after claim loss requires the current owner or manual reconciliation. Terminal failed production rows are not replayed.
+The one callable tool remains identity-bound to the reviewer/source/turn/current claim.
+Malformed proposals receive bounded value-free feedback for repair through the same tool,
+up to four submissions and five minutes. Normal no-op submissions remain supported. No final
+prose or model-provided identity grants authority. Exact snapshots, stale checks, locks,
+provenance, path containment, receipts, idempotency and crash reconciliation remain in place.
 
-Integration tests use the actual pinned `@getpaseo/server` hook/tool implementation as a
-development dependency, not a reimplementation. The API contract was checked in installed
-Paseo 0.17.0-beta.1 and SDK 0.16.0-beta.2; current online docs describe a different revision,
-so runtime capability checks remain necessary. Live-provider observations are separate from
-scripted inference in tests.
+Automated tests exercise real pinned hook serialization, native provider control resolution,
+MCP schema conversion/invocation, unknown-provider skip with no retry, fresh consent and
+policy revocation, source isolation, migration/reopen and existing crash/duplicate guarantees.
+The opt-in `tests/live-confinement.test.ts` uses the actual Claude provider and native CLI with
+real pinned Paseo hooks/MCP bridge, isolated synthetic source/skills/SQLite and a writable
+canary. It asserts the native init inventory contains exactly one tool, an error followed by
+accepted repair, no unrelated handler calls, a durable no-op audit and an unchanged canary.
+Native provider inference is separate from ordinary scripted inference tests.
 
-## Verification and native UAT
+Live evidence and RED/GREEN logs stay in Hermes scratch. On 2026-12-09 the user authorized
+installing the exact tested pushed head in the local development plugin directory and reloading
+Curator only. Genuine desktop and compact captures now show only None/Claude, without provider
+diagnostics; see [capture provenance](screenshots/README.md). None persisted across a plugin reload;
+the original Claude/Haiku setting was then restored exactly. No daemon restart, source permission
+change, production failed-row replay or registry reply was performed.
 
-Regression tests cover all six enabled families (Claude, Codex, OpenCode, OMP, Hermes and
-GLM), an arbitrary provider, disabled/unavailable omission, no native-control lookup, normal
-creation options without guessed modes, exact nested models, explicit consent, fresh
-revocation, None, registry migration, refresh and saved inactive selections. The full suite
-also exercises structured validation, snapshots, stale checks, transaction locks, rollback,
-provenance and audit. CI runs clean install, typecheck, tests and package validation on
-Node 22 and Node 24.
+## Fresh independent review and verification (2026-12-09)
 
-Native verification uses the actual installed Paseo desktop window and live SDK catalog,
-not the fixture preview. Open Settings → Plugins → Curator on host vpc, refresh, and open
-Review provider. Expect None plus Claude, Codex, GLM Agent, Hermes, Oh My Pi and OpenCode
-when those six remain enabled/ready. The helper discloses normal tool permissions, native tool
-execution and transcript transmission. Refresh must preserve consent without saving.
+| Reviewer | Pinned scope | Result |
+| --- | --- | --- |
+| GPT Standards | `3f80552...114311e` | PASS; no verified blocking defect. |
+| Claude Opus 5.5 Spec | `3f80552...114311e` | PASS; identified full-daemon/native-UI proof as unverified. |
+| Independent GPT | `114311e..3332a57` | PASS for discovery fix, real SDK regressions and preserved confinement/consent. |
+| Claude Opus 5.5 | `114311e..3332a57` | PASS for the same materially changed area. |
+| Independent GPT and Claude Opus 5.5 | Evidence-only changes after `3332a57` | PASS for native images, capture provenance, probe results and disclosed gaps. |
 
-The installed local checkout is detached at the exact pushed PR7 SHA, preserving untracked
-files, config and settings. Only Curator is reloaded, with no daemon restart. Screenshots,
-live catalog/options evidence and the exact revision and CI results are recorded on PR7.
-Live protocol checks use harmless fixtures, isolated scratch skill roots/SQLite and real source turns; they may request a guarded canary patch only in that scratch root. Historical
-confinement probes and browser fixture images from earlier PR7 revisions do not establish
-current confinement. No current confinement claim is made. PR7 remains open and unmerged.
+Native verification found a defect missed by the initial static reviews: discovery passed bare
+`claude` to the real SDK's `listControls`, which requires `provider/model`, so the saved provider
+appeared inactive. Two regressions through real `createPaseoApi` failed before the fix and passed
+after discovery began checking the advertised default/first model, preserving slash-containing
+model IDs. Strict policy matching and saved consent remain unchanged.
+
+Fresh controller checks on code head `3332a57`: 443 tests passed with one opt-in test skipped in
+the ordinary suite; typecheck, production-entry compilation, package dry run and diff checks passed.
+The separate opt-in native test passed on Claude Code 2.1.330 with exactly the submission tool,
+malformed-submission rejection followed by accepted repair, one SQLite no-op audit and unchanged canary.
+A second isolated **real Paseo 0.20.2 daemon** exercised the adapter, policy, review-tool,
+orchestrator and store modules byte-identical to this head through agent-manager, actual lifecycle
+hooks and internal Paseo MCP. Native inventory again
+contained exactly the submission tool; missing-summary rejection was repaired in the same run,
+one durable no-op was recorded, an unrelated tool added by a later hook was never called, and the
+writable canary stayed unchanged. Scratch agents were archived and the isolated daemon stopped.
+This proves the observed runtime/version; it is not a guarantee about future provider binaries or
+malicious trusted host code. Successful reviewer sessions are archived to release resources;
+transient discovery/settings failures retain bounded retries. Forward migrations do not promise
+compatibility with older plugin binaries after new skipped rows exist.
+
+Browser fixture screenshots remain fixture evidence. Applied-activity media and a complete native
+registry-listing render remain unverified; neither is represented by these settings captures.
