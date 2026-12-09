@@ -1,11 +1,22 @@
 # Curator screenshots
 
-## Historical native listing media
+## Current native settings captures
 
-- [Routing settings](../../assets/native-routing-settings.png): Review provider and optional Review model, 1060 × 212.
-- [Expanded provider menu](../../assets/native-routing-providers.png): None plus the enabled, ready host providers, 1060 × 330.
+- [Desktop settings](../../assets/native-routing-settings.png), 928 × 200.
+- [Desktop provider menu](../../assets/native-routing-providers.png), 928 × 200.
+- [Compact settings](../../assets/native-routing-compact.png), 568 × 236.
+- [Compact provider menu](../../assets/native-routing-compact-providers.png), 568 × 236.
 
-Captured from the existing Linux Paseo `0.17.0-beta.1` desktop window on 2026-11-20, running Curator from PR #7 at `927ce3d2ec4f7b6dbcbaca92e58c5fceb07efe89`. These captures predate the submission-only reviewer policy. The current helper copy and Claude-only verified provider choices differ; do not use these images as current UI evidence. No live plugin was installed or reloaded for this branch. These are X11 captures, not browser harnesses or generated scenes. Only cropping and a clearly marked opaque redaction of local installation details were applied. The saved Claude/Haiku selection was left unchanged; it is not a required provider or the default. The images contain no project prompts, transcripts, credentials or private workspace names. Raw windows and timeline data remain outside the repository and are not publication assets.
+Captured from the genuine Linux Paseo `0.20.2` desktop on 2026-12-09, with Curator
+at pushed code commit `3332a570b2a254c726c731ad193b6cf0a5790bcd`. The desktop window
+capture measured 1312 × 1042; the compact window measured 600 × 900. Only cropping
+to the routing controls and lossless conversion from RGBA to RGB were applied.
+No fixture, generated scene, replacement text, or diagnostics appear in these images.
+Both menus contained exactly None and Claude. The saved Claude/Haiku 5.5 choice was
+preserved across provider refresh; None cleared provider/model and survived a Curator-only
+reload, then the original choice was restored through the native controls and verified
+against the original saved settings. No daemon restart or source permission change occurred.
+Raw captures, accessibility snapshots, settings backups and probes remain in Hermes scratch.
 
 ### Missing activity screenshot
 

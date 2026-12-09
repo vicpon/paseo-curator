@@ -94,23 +94,43 @@ canary. It asserts the native init inventory contains exactly one tool, an error
 accepted repair, no unrelated handler calls, a durable no-op audit and an unchanged canary.
 Native provider inference is separate from ordinary scripted inference tests.
 
-Live evidence and RED/GREEN logs stay in Hermes scratch. No production plugin install/reload,
-daemon restart, account/config change, merge or external registry reply is part of this branch.
-The existing published native settings screenshots are historical. Current copy and selector
-behavior are covered by component regressions and [opt-in fixture pixel regressions](../tests/ui/README.md); a new native screenshot awaits an authorized
-rollout. Browser fixture captures must not be presented as native screenshots.
+Live evidence and RED/GREEN logs stay in Hermes scratch. On 2026-12-09 the user authorized
+installing the exact tested pushed head in the local development plugin directory and reloading
+Curator only. Genuine desktop and compact captures now show only None/Claude, without provider
+diagnostics; see [capture provenance](screenshots/README.md). None persisted across a plugin reload;
+the original Claude/Haiku setting was then restored exactly. No daemon restart, source permission
+change, production failed-row replay or registry reply was performed.
 
-## Independent review record
+## Fresh independent review and verification (2026-12-09)
 
-| Reviewer | Round | Result and resolution |
+| Reviewer | Pinned scope | Result |
 | --- | --- | --- |
-| GPT | Initial implementation | Requested native startup compatibility proof and an explicit malformed-repair assertion. |
-| Claude | Initial implementation | Requested transient-error separation, actual create-option verification, cleanup and stronger probe assertions; identified capture ordering/privacy and disclosure precision concerns. |
-| GPT and Claude | Changed-area re-review | Passed the actual effective-options check, real SDK wire mapping, no-source native catalog handshake, distinct skipped reasons, preserved retries, claim/audit migration and exact repair sequence. |
-| GPT and Claude | Visual-test review | Passed fixture-only scope; checks use explicit reported color-distance tolerance and cannot be optimized away by Python. |
+| GPT Standards | `3f80552...114311e` | PASS; no verified blocking defect. |
+| Claude Opus 5.5 Spec | `3f80552...114311e` | PASS; identified full-daemon/native-UI proof as unverified. |
+| Independent GPT | `114311e..3332a57` | PASS for discovery fix, real SDK regressions and preserved confinement/consent. |
+| Claude Opus 5.5 | `114311e..3332a57` | PASS for the same materially changed area. |
+| Independent GPT and Claude Opus 5.5 | Evidence-only changes after `3332a57` | PASS for native images, capture provenance, probe results and disclosed gaps. |
 
-Controller verification: 441 standard tests pass; the opt-in native inference probe passes
-separately. Four retained-baseline fixture comparisons (desktop/compact × refresh/reload)
-report zero detected changed pixels at color-distance threshold 0.1. Typecheck, real
-production-entry compilation and package validation pass. These local observations do not
-stand in for CI on a published commit or a new native settings capture.
+Native verification found a defect missed by the initial static reviews: discovery passed bare
+`claude` to the real SDK's `listControls`, which requires `provider/model`, so the saved provider
+appeared inactive. Two regressions through real `createPaseoApi` failed before the fix and passed
+after discovery began checking the advertised default/first model, preserving slash-containing
+model IDs. Strict policy matching and saved consent remain unchanged.
+
+Fresh controller checks on code head `3332a57`: 443 tests passed with one opt-in test skipped in
+the ordinary suite; typecheck, production-entry compilation, package dry run and diff checks passed.
+The separate opt-in native test passed on Claude Code 2.1.330 with exactly the submission tool,
+malformed-submission rejection followed by accepted repair, one SQLite no-op audit and unchanged canary.
+A second isolated **real Paseo 0.20.2 daemon** exercised the adapter, policy, review-tool,
+orchestrator and store modules byte-identical to this head through agent-manager, actual lifecycle
+hooks and internal Paseo MCP. Native inventory again
+contained exactly the submission tool; missing-summary rejection was repaired in the same run,
+one durable no-op was recorded, an unrelated tool added by a later hook was never called, and the
+writable canary stayed unchanged. Scratch agents were archived and the isolated daemon stopped.
+This proves the observed runtime/version; it is not a guarantee about future provider binaries or
+malicious trusted host code. Successful reviewer sessions are archived to release resources;
+transient discovery/settings failures retain bounded retries. Forward migrations do not promise
+compatibility with older plugin binaries after new skipped rows exist.
+
+Browser fixture screenshots remain fixture evidence. Applied-activity media and a complete native
+registry-listing render remain unverified; neither is represented by these settings captures.
